@@ -1,0 +1,52 @@
+IDC Platform Go — 开发进度快照
+更新时间：2026-07-14
+
+一、已完成并验证
+
+1. 工程与基础设施
+- Go module：github.com/lzdach/idc-platform。
+- Gin API 进程、HTTP_ADDR 配置和 GET /healthz 已实现。
+- Dockerfile 与 deployments/docker-compose.yml 已创建。
+- Compose 不再创建重复 MySQL/Redis；API 容器加入现有 1panel-network，复用已有 MySQL、Redis。RabbitMQ 保留为项目后续新增基础设施。
+
+2. 真实数据库
+- 复用的 MySQL 容器：1Panel-mysql-LYY6（MySQL 8.4）。
+- 复用的 Redis 容器：1Panel-redis-EhQs（Redis 8.4）。
+- 已创建 idc_platform 数据库与受限 idc_platform 应用账号。
+- 已实际应用 db/migrations/000001_create_users_and_roles.sql。
+- 已验证表：users、roles、user_roles。
+- 已验证初始角色：admin、user。
+- 注意：当前首个 SQL migration 是初始化 SQL，尚未建立 migration 版本记录或自动迁移执行器；后续必须在新增表前补上可重复执行的迁移机制。
+
+3. 用户注册
+- internal/auth/password.go：Argon2id 密码哈希与常量时间验证。
+- internal/user/service.go：邮箱规范化、注册服务和登录认证领域服务。
+- internal/user/mysql_repository.go：真实 MySQL 写入用户、按邮箱读取认证记录。
+- POST /api/v1/auth/register 已实现。
+- 已真实调用注册接口并写入 MySQL；验证 password_hash 前缀为 $argon2id$，响应中不含密码。
+
+4. JWT 登录核心（尚未暴露 HTTP 接口）
+- internal/auth/token.go：HS256 Access Token 签发和解析。
+- Access Token 有效期为 15 分钟。
+- Token 含用户 ID（sub）、邮箱、签发时间和过期时间。
+- JWT Secret 要求至少 32 字节。
+- internal/user/authenticate_test.go 已覆盖正确密码的领域认证流程。
+
+二、当前代码状态
+
+- 最新验证已通过：
+  go test ./...
+  go vet ./...
+- 代码工作区尚未提交；原因是 Git 未配置 user.name 与 user.email，不能猜测提交身份。
+- .env 被 .gitignore 忽略，保存本机连接凭据；不得提交或复制到示例文件。
+- 本次真实 API 冒烟服务已停止，没有残留项目 API 后台进程。
+
+三、已知限制 / 待处理风险
+
+- POST /api/v1/auth/login 尚未实现。
+- Access Token 已具备核心实现，但尚未注入配置、未由 API 返回、未有认证中间件。
+- Refresh Token、撤销、设备会话、轮换、登录失败限流尚未实现。
+- 用户状态 NORMAL 之外的禁用/暂停语义尚未定义或执行。
+- 目前注册重复邮箱会由 MySQL 唯一索引返回通用数据库错误；应映射为明确的 HTTP 409。
+- 没有 RBAC 权限表（permissions、role_permissions）及中间件。
+- 没有自动迁移命令、sqlc 查询生成和数据库 readiness endpoint。

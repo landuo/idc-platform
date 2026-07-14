@@ -1,0 +1,29 @@
+services:
+  api:
+    build:
+      context: ..
+    env_file:
+      - ../.env
+    environment:
+      HTTP_ADDR: :8080
+      MYSQL_DSN: ${MYSQL_DSN_DOCKER}
+      REDIS_ADDR: ${REDIS_ADDR_DOCKER}
+    networks:
+      - default
+      - onepanel
+    ports:
+      - "8080:8080"
+    depends_on:
+      rabbitmq:
+        condition: service_started
+
+  rabbitmq:
+    image: rabbitmq:4-management
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+
+networks:
+  onepanel:
+    external: true
+    name: 1panel-network

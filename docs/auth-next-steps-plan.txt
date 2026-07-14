@@ -1,0 +1,86 @@
+认证与 RBAC 后续实现计划
+
+目标：完成安全的登录、Access/Refresh Token、身份中间件和最小 RBAC，保持 MySQL 为唯一事实来源，不引入 GORM。
+
+任务 1：补齐登录 Repository SQL 测试
+文件：
+- 修改 internal/user/mysql_repository_test.go
+- 修改 internal/user/mysql_repository.go（仅在测试暴露的问题需要时）
+步骤：
+1. 为 FindByEmail 成功、查无用户两种情形编写 sqlmock 测试。
+2. 运行 go test ./internal/user，先确认缺失测试失败。
+3. 确认 FindByEmail 返回 id、email、password_hash、status，且 sql.ErrNoRows 映射为 ErrUserNotFound。
+4. 再运行 go test ./internal/user。
+验证：go test ./internal/user。
+
+任务 2：实现登录 HTTP 接口
+文件：
+- 修改 internal/httpapi/router.go
+- 创建或修改 internal/httpapi/login_test.go
+- 修改 cmd/api/main.go
+步骤：
+1. 写 POST /api/v1/auth/login 的失败测试：正确账户返回 200，错误凭据统一返回 401，不泄露“邮箱不存在/密码错误”的差异。
+2. 定义 LoginService 接口，复用 user.Service.Authenticate。
+3. 从配置创建 auth.TokenManager，并在 main.go 注入路由。
+4. 登录成功后返回 access_token、token_type=Bearer、expires_in 和最小用户信息。
+5. 运行 go test ./internal/httpapi 和 go test ./...。
+验证：使用真实 MySQL 中 first-user@example.com 进行一次 HTTP 登录；验证 JWT 可解析、密码字段不出现在响应内。
+
+任务 3：引入可追踪的迁移机制与 Refresh Token 表
+文件：
+- 创建 db/migrations/000002_create_schema_migrations.sql
+- 创建 db/migrations/000003_create_refresh_tokens.sql
+- 创建 cmd/migrate/main.go 或 internal/database/migrate.go
+步骤：
+1. 先定义 schema_migrations（版本、已应用时间）和 refresh_tokens（id、user_id、token_hash、expires_at、revoked_at、created_at）。
+2. 为 token_hash 建唯一索引，为 user_id + expires_at 建索引。
+3. 实现只会执行未记录 SQL migration 的迁移命令；迁移与版本记录必须在同一事务提交。
+4. 切勿再把含 Down SQL 的文件直接挂进 MySQL docker-entrypoint-initdb.d。
+5. 对现有开发数据库进行幂等验证；不得重复执行 000001。
+验证：连续运行迁移命令两次，第二次不变更表结构或数据。
+
+任务 4：实现 Refresh Token 轮换
+文件：
+- 创建 internal/session/service.go、internal/session/mysql_repository.go
+- 创建 internal/session/service_test.go
+- 修改 internal/httpapi/router.go
+- 创建 internal/httpapi/refresh_test.go
+步骤：
+1. Refresh Token 生成 32 字节以上的随机不透明值；数据库只保存 SHA-256 哈希。
+2. 登录时生成并存储 Refresh Token，返回明文一次。
+3. POST /api/v1/auth/refresh 校验未过期、未撤销 Token；撤销旧 Token，再签发并存储新 Token 与新 Access Token。
+4. 对已撤销、已过期和随机 Token 一律返回 401。
+5. 在服务端错误、数据库错误时不意外撤销有效 Token。
+验证：登录→刷新一次成功→用旧 Refresh Token 刷新必须返回 401→用新 Token 成功。
+
+任务 5：实现身份中间件
+文件：
+- 创建 internal/httpapi/auth_middleware.go
+- 创建 internal/httpapi/auth_middleware_test.go
+- 修改 internal/httpapi/router.go
+步骤：
+1. 从 Authorization: Bearer <access_token> 提取 JWT。
+2. 缺失、格式错误、签名错误和过期 Token 返回 401。
+3. 将已解析 user_id、email 写入 Gin context。
+4. 新增受保护的临时 GET /api/v1/me，返回上下文身份，作为中间件验收入口。
+验证：无 Token 401；有效 Token 200，且返回与 JWT 对应的用户 ID/邮箱。
+
+任务 6：最小 RBAC
+文件：
+- 新建 db/migrations/000004_create_permissions.sql
+- 创建 internal/rbac/service.go、internal/rbac/mysql_repository.go
+- 创建 internal/httpapi/rbac_middleware.go 及测试
+步骤：
+1. 创建 permissions 和 role_permissions 表；初始定义 system:read、system:write。
+2. 通过 user_roles → role_permissions 查询用户权限。
+3. 提供 RequirePermission(permission) 中间件，非管理员且无权限时返回 403。
+4. 将 admin 角色授予系统权限；普通 user 默认没有 system:* 权限。
+5. 不在本阶段实现后台角色管理 API。
+验证：普通用户访问管理员测试路由返回 403；分配 admin 角色后返回 200。
+
+任务 7：全链路验证与提交
+步骤：
+1. 运行 gofmt、go test ./...、go vet ./...、go build ./cmd/api。
+2. 使用真实 MySQL 做 register、login、refresh、/me 与 RBAC HTTP 冒烟。
+3. 检查 git diff --check。
+4. 配置明确的 Git user.name 与 user.email 后，再创建原子提交；不得猜测身份。
